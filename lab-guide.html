@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EKS and Karpenter | Follow a pod and a pull request</title>
+<style>
+  :root { color-scheme: light; --ink:#17282a; --muted:#466163; --accent:#006451; --paper:#f7f8f2; --card:#fff; --line:#b7cec5; --strong:#102c2b; --code:#eef4ef; }
+  * { box-sizing:border-box; }
+  html { scroll-behavior:smooth; }
+  body { margin:0; background:var(--paper); color:var(--ink); font:1rem/1.58 system-ui,sans-serif; }
+  header { background:var(--strong); color:#f4fcf8; }
+  header div, main { max-width:72rem; padding:2rem clamp(1rem,4vw,3rem); margin:auto; }
+  header div { padding-block:3.25rem; }
+  h1,h2,h3 { line-height:1.14; letter-spacing:-.025em; }
+  h1 { font-size:clamp(2.3rem,6vw,4rem); margin:.4rem 0 1rem; }
+  h2 { font-size:2rem; margin:0 0 1rem; }
+  h3 { margin:1.5rem 0 .5rem; }
+  p, li { max-width:79ch; }
+  li { margin-block:.36rem; }
+  nav { display:flex; flex-wrap:wrap; gap:.35rem 1.25rem; margin-top:1.5rem; }
+  a { color:var(--accent); text-underline-offset:3px; }
+  header a { color:#c4eedc; }
+  main > section { padding:2.25rem 0; border-bottom:1px solid var(--line); }
+  .lede { color:#c9ded8; font-size:1.17rem; }
+  .eyebrow { text-transform:uppercase; letter-spacing:.12em; font-weight:700; font-size:.76rem; }
+  .diagram { padding:1.1rem; background:var(--card); border:1px solid var(--line); border-radius:1rem; margin:1.2rem 0; }
+  .flow { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) auto minmax(0,1fr); align-items:stretch; gap:.6rem; margin:.6rem 0; }
+  .flow.four { grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) auto minmax(0,1fr) auto minmax(0,1fr); }
+  .connector { align-self:center; color:var(--accent); font-weight:bold; font-size:1.2rem; text-align:center; }
+  .box { border:1px solid var(--line); padding:.7rem .8rem; border-radius:.65rem; background:#eff8f2; color:var(--ink); text-align:left; font:inherit; overflow-wrap:anywhere; }
+  button.box { cursor:pointer; width:100%; }
+  .box strong, .box small { display:block; }
+  .box small { color:var(--muted); line-height:1.4; }
+  .box:hover, .box[aria-pressed=true] { border-color:var(--accent); background:#d4ecdf; }
+  code { font: .9em ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap:anywhere; }
+  :focus-visible { outline:3px solid #9f5000; outline-offset:3px; }
+  @media(max-width:43rem) { .flow,.flow.four,dl { grid-template-columns:1fr; } .connector { transform:rotate(90deg); } dd { margin-bottom:.65rem; } }
+  @media print { header { color:black; background:white; } header a,.lede { color:var(--ink); } pre { white-space:pre-wrap; } }
+  .diagram figcaption { font-weight:700; margin-bottom:.55rem; }
+  .diagram-output { padding:.65rem .9rem; background:#eaf5ec; border-left:4px solid var(--accent); min-height:3.4rem; margin:.9rem 0 .2rem; }
+  .config-example { max-width:73ch; margin:1rem 0; border:1px solid var(--line); border-radius:.55rem; background:var(--card); padding:.65rem .9rem; }
+  .config-example summary { cursor:pointer; font-weight:650; }
+  .config-example pre { margin-bottom:0; }
+  .infographic { margin:1.25rem 0 0; max-width:52rem; }
+  .infographic img { display:block; width:100%; height:auto; border:1px solid var(--line); border-radius:.75rem; }
+  .infographic figcaption { margin-top:.65rem; color:var(--muted); }
+  .link-next { display:inline-block; padding:.55rem .85rem; border:1px solid var(--accent); border-radius:.45rem; }
+  .prose p { max-width:73ch; }
+</style>
+</head>
+<body>
+<header><div>
+  <p class="eyebrow">EKS and Karpenter</p>
+  <h1>Follow a pod.<br>Then follow its AMI change.</h1>
+  <p class="lede">A little web app needs somewhere to run. Once it’s up, you’ll use a pull request to change the image its worker boots from. Those two events explain most of this repo.</p>
+  <nav aria-label="Guide sections">
+    <a href="#pod">The pod</a><a href="#worker">The worker</a><a href="#repo">The repo</a><a href="#pr">The pull request</a><a href="#infographic">Infographic</a><a href="weekend-runbook.html">Weekend runbook</a>
+  </nav>
+</div></header>
+<main class="prose">
+<section id="pod">
+  <h2>Where is this pod supposed to run?</h2>
+  <p>Imagine you’ve just started the lab’s web app. Kubernetes creates a pod, which is the unit it schedules onto a worker. The pod asks for one CPU and 256 MiB of memory. It also asks for a node in the <code>weekend</code> pool. The chart reads those choices from <code>charts/lab-app/values.yaml</code> and puts them into the pod spec in <code>charts/lab-app/templates/workload.yaml</code>.</p>
+  <p>There’s already an EC2 instance in the cluster. It runs the cluster’s own services and belongs to the baseline managed node group. So why doesn’t Kubernetes put the app there? Here’s what <code>charts/lab-app/templates/workload.yaml</code> puts in the pod spec.</p>
+  <pre><code>nodeSelector:
+  karpenter.sh/nodepool: {{ .Values.pool | quote }}
+tolerations:
+  - key: lab.aws-kubernetes/role
+    operator: Equal
+    value: exercise
+    effect: NoSchedule</code></pre>
+  <p>Here’s the matching taint from the NodePool in <code>modules/karpenter/main.tf</code>.</p>
+  <pre><code>taints = [{ key = &quot;lab.aws-kubernetes/role&quot;, value = &quot;exercise&quot;, effect = &quot;NoSchedule&quot; }]</code></pre>
+  <p>The pod’s <code>Equal</code> toleration matches the taint’s key, value, and effect.</p>
+  <p>The <code>karpenter.sh/nodepool</code> label comes from the NodePool’s name. In that same Terraform resource, look at <code>metadata.name</code>.</p>
+  <pre><code>kind       = &quot;NodePool&quot;
+metadata   = { name = &quot;weekend&quot; }</code></pre>
+  <p>Karpenter automatically labels workers it provisions from this pool with <code>karpenter.sh/nodepool: weekend</code>. The custom label under <code>spec.template.metadata.labels</code>, <code>lab.aws-kubernetes/role: exercise</code>, is a separate label. <a href="https://karpenter.sh/docs/concepts/scheduling/#well-known-labels">Karpenter’s built-in labels</a></p>
+  <p>The chart sets <code>pool: weekend</code> in <code>charts/lab-app/values.yaml</code>, so the selector renders as <code>karpenter.sh/nodepool: "weekend"</code>. The baseline node lacks that label. Even if it has spare CPU and memory, it fails the selector. At the start of the exercise the <code>weekend</code> NodePool already exists, but it has zero workers. With no matching node, the scheduler leaves the pod <code>Pending</code>. Karpenter sees that the pool can satisfy the pod and launches a worker with the required label.</p>
+  <p>The toleration does a different job. In <code>modules/karpenter/main.tf</code>, the NodePool puts the <code>lab.aws-kubernetes/role=exercise:NoSchedule</code> taint on the <strong>Karpenter workers</strong>. The baseline node just has the <code>lab.aws-kubernetes/role=baseline</code> label. The app’s matching toleration lets the scheduler place it on the new worker despite the taint. It’s the selector that requires the worker. If you remove the selector and keep the toleration, the app could land on the baseline if it has room, and Karpenter might never need to launch anything.</p>
+  <h3>Isn’t that what an Auto Scaling group does?</h3>
+  <p>You could solve this with a managed node group. An EC2 Auto Scaling group keeps a desired number of instances running, and an EKS managed node group adds the work of joining those instances to EKS and coordinating updates. A managed group can offer several instance types. With Kubernetes Cluster Autoscaler in the picture, an unschedulable pod can cause the autoscaler to ask AWS for one more instance in an existing group that fits.</p>
+  <p>That works well when your existing groups cover what your apps need. Say a new pod needs a larger machine in a particular Availability Zone. If none of the groups offers a fit, increasing their counts leaves the pod right where it started. Someone has to configure a group that covers the new requirement. More combinations of hardware, zones, and capacity types mean more groups to look after.</p>
+  <p>Karpenter starts with the pod’s requirements and looks across the options you’ve allowed in one pool. In this lab, it checks whether an <code>m6i.large</code> or an <code>m6a.large</code> fits and requests eligible capacity directly from EC2. In a larger pool, the same approach gives it more options as workloads change. A traffic spike only matters to Karpenter if the scheduler ends up with pods it can’t place.</p>
+  <p><a href="https://docs.aws.amazon.com/eks/latest/best-practices/cas.html">How Cluster Autoscaler uses node groups</a></p>
+</section>
+<section id="worker">
+  <h2>How Karpenter turns that pod into an EC2 worker</h2>
+  <p>Karpenter needs to know what it’s allowed to launch before it can help. That’s where the <strong>NodePool</strong> comes in. The lab’s <code>weekend</code> pool gives it a short list of instance types, starts with On-Demand capacity, and sets limits on how much it can provision. You can think of the pool as the place where you describe the capacity you’re willing to use. It can sit empty until a pod needs it.</p>
+  <p>The pool points to an <strong>EC2NodeClass</strong>, which fills in the AWS details for the launch. If you’ve worked with an EC2 launch template, this is the familiar part. It answers questions like which image to boot, where to put the instance, and which IAM role the worker should have. Both objects live in Kubernetes. Their custom resource definitions, or CRDs, teach the Kubernetes API how to accept them. The lab installs those definitions with Helm before it tries to create the objects.</p>
+  <p>When Karpenter finds a fit, it creates a <strong>NodeClaim</strong>. If you’re wondering where your one worker went, this is the object to look at. A claim can show that EC2 launched the machine before the kubelet has registered it with Kubernetes. Once the node is ready to take the workload, the scheduler can place the pod there. The app’s Service gives it an address inside the cluster, and a localhost port-forward gives your browser a way to reach it.</p>
+  <figure class="diagram">
+    <figcaption>From an unschedulable pod to a page in your browser</figcaption>
+    <div class="flow four">
+      <button class="box" data-info="The weekend selector keeps the pod on exercise workers. If there are none, the scheduler records why placement failed."><strong>Pending pod</strong><small>The scheduler needs another eligible node</small></button><span class="connector" aria-label="observed by">→</span>
+      <button class="box" data-info="The controller combines what the pod needs with what the NodePool allows and what the EC2NodeClass says to boot."><strong>Karpenter</strong><small>Chooses a worker that fits the pod</small></button><span class="connector" aria-label="creates">→</span>
+      <button class="box" data-info="Follow the claim’s status and provider ID to connect the request, EC2 instance, and Kubernetes node."><strong>NodeClaim</strong><small>Tracks the launch and registration</small></button><span class="connector" aria-label="leads to">→</span>
+      <button class="box" data-info="Kubernetes schedules the pod on the new worker. The ClusterIP Service stays inside the cluster. The browser reaches a selected pod through the API using kubectl port-forward."><strong>App on a worker</strong><small>Reach it over a localhost port-forward</small></button>
+    </div>
+    <p class="diagram-output" aria-live="polite">Select a step to see what happens there.</p>
+  </figure>
+  <p>What happens to Karpenter when every exercise worker goes away? The lab runs one copy of the controller pod on the first managed node. In <code>helm/karpenter.yaml</code>, a node selector tells Kubernetes to place that pod on the machine labeled <code>baseline</code>. That gives Karpenter a place to run when the exercise pool is empty. The same machine has room for CoreDNS and Atlantis if you install it.</p>
+  <p>Now scale the app down to zero. Once the worker has been empty for the NodePool’s configured wait, Karpenter considers it for <em>consolidation</em>. If the disruption budget permits, it removes the worker. Bring the app back and the same pod requirements give Karpenter a reason to launch another one. The managed baseline stays up through both changes.</p>
+  <p>Open the EKS console and you may see the exercise workers described as <em>self-managed</em>. The label tells you about who manages the machine’s lifecycle. EKS manages the baseline group, while Karpenter manages the exercise workers. A team might also run a self-managed Auto Scaling group for specialized hardware such as GPUs. To identify a Karpenter worker, look for its <code>karpenter.sh/nodepool</code> label and matching NodeClaim.</p>
+  <p><a href="https://docs.aws.amazon.com/eks/latest/userguide/managed-node-groups.html">EKS managed node groups</a> · <a href="https://docs.aws.amazon.com/eks/latest/best-practices/karpenter.html">AWS guidance on Karpenter</a> · <a href="https://karpenter.sh/v1.14/concepts/nodeclaims/">Karpenter NodeClaims</a></p>
+</section>
+<section id="repo">
+  <h2>Where do those rules come from?</h2>
+  <p>Up to now we’ve been watching Kubernetes and AWS. To see how the cluster got those rules, start in <code>infra/main.tf</code>. This is plain Terraform. It builds the network, the EKS cluster, and the managed group you saw above. It also gives your laptop a path to the Kubernetes API from your public IP, while nodes talk to the API through its private endpoint. <code>infra/karpenter.tf</code> gives the controller its own AWS role and associates it with the controller’s Kubernetes service account. EKS Pod Identity supplies temporary AWS credentials when Karpenter needs to make an EC2 request.</p>
+  <p>There’s a natural pause after that infrastructure apply. EKS has to be responding and the Helm-installed CRDs have to exist before Terraform can plan Kubernetes objects that use them. Once they’re in place, the file that describes the two objects is <code>modules/karpenter/main.tf</code>. It declares the NodePool and EC2NodeClass. Individual workers appear later when Karpenter acts on those settings.</p>
+  <p>Suppose you want to change the AMI. The model for it lives in that Terraform file, but the image you pick goes in <code>live/karpenter/settings.hcl</code>. Think of that file as the lab’s choices. <code>live/karpenter/terragrunt.hcl</code> reads those choices and passes them into the Terraform module. It also includes <code>live/root.hcl</code>, which loads the saved cluster outputs and generates the backend configuration that tells Terraform where to save its state.</p>
+  <details class="config-example"><summary>See how Terragrunt reads the settings and selects the module</summary>
+    <pre><code>include &quot;live&quot; {
+  path = find_in_parent_folders(&quot;root.hcl&quot;)
+}
+
+terraform {
+  source = &quot;../../modules//karpenter&quot;
+}
+
+locals {
+  settings = read_terragrunt_config(&quot;settings.hcl&quot;).locals
+}
+
+inputs = {
+  ami_alias      = local.settings.ami_alias
+  capacity_types = local.settings.capacity_types
+}</code></pre>
+  </details>
+  <p>State is how Terraform remembers which real objects go with the code. The AWS foundation, Karpenter configuration, and optional IAM example each get their own state. The EC2NodeClass is recorded in the Karpenter unit’s state, so an AMI change there stays focused on the cluster’s worker configuration. The VPC and IAM example have separate plans.</p>
+  <p>The handoff happens when Terraform writes the EC2NodeClass and NodePool to the Kubernetes API. From then on, Karpenter watches those objects and unschedulable pods continuously. Your next EC2 worker can appear long after Terraform has finished.</p>
+</section>
+<section id="pr">
+  <h2>One pull request, one new boot image</h2>
+  <p>Your web app is up on its first worker. You picked an older available AL2023 release for that worker at the start of the lab, so there’s a real upgrade to watch. An AMI is the disk image EC2 uses to boot the machine. <code>scripts/ami-releases.sh</code> checks AWS Systems Manager Parameter Store and EC2 so you have two known image IDs to compare. In your pull request, you change the <code>ami_alias</code> in <code>settings.hcl</code> from the older release to the newer one.</p>
+  <h3>How does Atlantis know what to run?</h3>
+  <p>Atlantis is a server that can run a Terraform workflow from a GitHub pull request and post the output back into the conversation. When you comment <code>atlantis plan -p preview</code>, GitHub sends an event through the temporary Cloudflare webhook route to Atlantis. Your own browser still reaches the app via localhost. The tunnel is there so GitHub can deliver these events.</p>
+  <p>Atlantis looks in <code>atlantis.yaml</code> at the repo root for a project named <code>preview</code>. That file names the project and its working directory. It also has file patterns for automatic planning, which is disabled here, so opening the PR by itself doesn’t run the plan. The comment is what starts it. The lab’s server workflow, defined by <code>scripts/install-atlantis.sh</code>, tells Atlantis to call Terragrunt.</p>
+  <details class="config-example"><summary>See the preview project in atlantis.yaml</summary>
+    <pre><code>version: 3
+projects:
+  - name: preview
+    dir: preview
+    terraform_version: v1.17.3
+    autoplan:
+      enabled: false
+      when_modified:
+        - &quot;*.hcl&quot;
+        - &quot;../live/*/settings.hcl&quot;
+        - &quot;../modules/preview/*.tf&quot;</code></pre>
+  </details>
+  <p>Inside that checkout, <code>preview/terragrunt.hcl</code> reads the same AMI setting you just edited. It sends the value to <code>modules/preview/main.tf</code>, which uses Terraform’s built-in provider to show the proposed inputs. That comment is enough to check whether you picked the intended release. The actual comparison with the running cluster happens when you plan the <code>live/karpenter</code> unit from your laptop. The public Atlantis pod can post to GitHub without holding AWS credentials or having Kubernetes API access.</p>
+  <figure class="diagram">
+    <figcaption>What happens after you request the PR preview</figcaption>
+    <div class="flow four">
+      <button class="box" data-info="The PR changes the pinned AMI. The explicit plan command names the preview project."><strong>GitHub PR</strong><small>Change the pin and request a plan</small></button><span class="connector" aria-label="delivers through">→</span>
+      <button class="box" data-info="The tunnel forwards /events to Atlantis through a local port-forward. Atlantis verifies the webhook signature."><strong>Cloudflare</strong><small>Delivers the signed webhook</small></button><span class="connector" aria-label="reaches">→</span>
+      <button class="box" data-info="Atlantis checks the PR out and uses atlantis.yaml to choose preview/. The server-side workflow calls Terragrunt."><strong>Atlantis</strong><small>Finds the preview project</small></button><span class="connector" aria-label="runs">→</span>
+      <button class="box" data-info="Terragrunt reads the proposed setting and Terraform prints it. Atlantis posts the result back to the PR. The live plan and apply run separately from your laptop."><strong>Terragrunt and Terraform</strong><small>Return the proposed inputs to the PR</small></button>
+    </div>
+    <p class="diagram-output" aria-live="polite">Select a step to see what gets handed off.</p>
+  </figure>
+  <h3>When does the worker actually change?</h3>
+  <p>After reviewing the PR, you run the live plan and apply for the Karpenter unit. Terraform updates the EC2NodeClass. Karpenter resolves the new pin and marks the existing NodeClaim <code>Drifted</code> when its AMI no longer matches. A NodePool disruption budget can delay the rollout, and a PodDisruptionBudget can prevent eviction of the only healthy app replica. Once replacement is allowed and capacity is available, Karpenter launches the new worker, waits for it to be ready, drains the old one so Kubernetes can reschedule the pod, and terminates the old instance. Compare the replacement’s AMI ID with the one you chose to confirm the roll.</p>
+  <p>If you were updating the baseline managed group instead, you’d change that group’s release and ask EKS to roll it. The same cluster gives you both workflows. Karpenter reconciles its exercise workers, and EKS handles the managed group’s update.</p>
+  <h3>Can Atlantis create a real AWS resource from a PR?</h3>
+  <p>Yes, when it runs a live project with an AWS role that permits the change. <code>live/iam-example/terragrunt.hcl</code> leads to a Terraform module that can create one real, unattached policy. On the public repo, you can preview that change in the same PR workflow and apply locally. In the optional private repo setup, <code>helm/atlantis-private-projects.yaml</code> points Atlantis at the live IAM unit. That runner has its own AWS role scoped to the example policy and its state. An explicit apply from the PR then creates the policy in AWS.</p>
+  <p><a href="https://karpenter.sh/v1.14/tasks/managing-amis/">Karpenter AMI management</a> · <a href="https://karpenter.sh/v1.14/concepts/disruption/">Karpenter disruption</a> · <a href="https://www.runatlantis.io/docs/repo-level-atlantis-yaml.html">Atlantis project configuration</a></p>
+</section>
+<section id="infographic">
+  <h2>The lab in one picture</h2>
+  <figure class="infographic">
+    <a href="images/karpenter-weekend-infographic.png"><img src="images/karpenter-weekend-infographic.png" width="1086" height="1448" loading="lazy" alt="An unschedulable pod triggers Karpenter to launch an EC2 worker. A GitHub comment requests an Atlantis preview through Cloudflare. The local Terragrunt apply updates the EC2NodeClass and Karpenter replaces the worker under disruption rules. The app is accessed through localhost port-forward."></a>
+    <figcaption>The public PR preview starts with <code>atlantis plan -p preview</code>. The live apply is the separate step that tells Karpenter to use the new AMI.</figcaption>
+  </figure>
+</section>
+<section aria-label="Continue to the lab">
+  <h2>Ready to try it?</h2>
+  <p>Follow the pod and the AMI change for real, then tear down the resources you created.</p>
+  <a class="link-next" href="weekend-runbook.html">Open the Friday–Sunday runbook</a>
+</section>
+</main>
+<script>
+  document.querySelectorAll(".diagram").forEach((diagram) => {
+    const buttons = diagram.querySelectorAll("button[data-info]");
+    const output = diagram.querySelector(".diagram-output");
+
+    buttons.forEach((button) => {
+      button.setAttribute("aria-pressed", "false");
+      button.addEventListener("click", () => {
+        buttons.forEach((peer) => {
+          peer.setAttribute("aria-pressed", String(peer === button));
+        });
+        output.textContent = button.dataset.info;
+      });
+    });
+  });
+</script>
+</body>
+</html>

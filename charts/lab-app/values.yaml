@@ -1,0 +1,10 @@
+replicas: 1
+image: public.ecr.aws/docker/library/nginx:1.28.0-alpine
+pool: weekend
+resources:
+  requests:
+    cpu: "1"
+    memory: 256Mi
+pdb:
+  enabled: false
+  minAvailable: 1

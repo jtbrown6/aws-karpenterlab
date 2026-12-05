@@ -1,0 +1,11 @@
+account_id     = "123456789012"
+region         = "us-east-1"
+name           = "jb-karpenter-weekend"
+admin_cidr     = "203.0.113.42/32"
+admin_role_arn = "arn:aws:iam::123456789012:role/YourLabAdministratorRole"
+owner          = "your-name"
+expires_at     = "2026-12-07T03:00:00Z"
+
+# For the guided flow, use scripts/lab.env.example and run preflight instead.
+# It writes .lab/infra.tfvars.json with exact add-on and baseline AMI versions.
+# Supplying this sample directly requires addon_versions and baseline_release_version.

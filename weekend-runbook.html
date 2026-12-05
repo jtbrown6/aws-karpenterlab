@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EKS and Karpenter | Weekend runbook</title>
+<style>
+  :root { color-scheme: light; --ink:#17282a; --muted:#466163; --accent:#006451; --paper:#f7f8f2; --card:#fff; --line:#b7cec5; --strong:#102c2b; --code:#eef4ef; }
+  * { box-sizing:border-box; }
+  html { scroll-behavior:smooth; }
+  body { margin:0; background:var(--paper); color:var(--ink); font:1rem/1.58 system-ui,sans-serif; }
+  header { background:var(--strong); color:#f4fcf8; }
+  header div, main { max-width:72rem; padding:2rem clamp(1rem,4vw,3rem); margin:auto; }
+  header div { padding-block:3.25rem; }
+  h1,h2,h3 { line-height:1.14; letter-spacing:-.025em; }
+  h1 { font-size:clamp(2.3rem,6vw,4rem); margin:.4rem 0 1rem; }
+  h2 { font-size:2rem; margin:0 0 1rem; }
+  h3 { margin:1.5rem 0 .5rem; }
+  p, li { max-width:79ch; }
+  li { margin-block:.36rem; }
+  nav { display:flex; flex-wrap:wrap; gap:.35rem 1.25rem; margin-top:1.5rem; }
+  a { color:var(--accent); text-underline-offset:3px; }
+  header a { color:#c4eedc; }
+  main > section { padding:2.25rem 0; border-bottom:1px solid var(--line); }
+  .lede { color:#c9ded8; font-size:1.17rem; }
+  .eyebrow { text-transform:uppercase; letter-spacing:.12em; font-weight:700; font-size:.76rem; }
+  pre { color:var(--ink); background:var(--code); border:1px solid #d3dfd5; border-radius:.55rem; padding:.9rem 1rem; max-width:100%; overflow:auto; }
+  code { font: .9em ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap:anywhere; }
+  pre code { overflow-wrap:normal; }
+  dl { display:grid; grid-template-columns:10rem 1fr; gap:.5rem 1rem; }
+  dt { font-weight:bold; } dd { margin:0; }
+  details { padding:.65rem .9rem; margin:.65rem 0; border:1px solid var(--line); border-radius:.55rem; background:var(--card); }
+  summary { cursor:pointer; font-weight:650; }
+  :focus-visible { outline:3px solid #9f5000; outline-offset:3px; }
+  @media print { header { color:black; background:white; } header a,.lede { color:var(--ink); } pre { white-space:pre-wrap; } }
+  @media(max-width:43rem) { dl { grid-template-columns:1fr; } dd { margin-bottom:.65rem; } }
+</style>
+</head>
+<body>
+<header><div>
+  <p class="eyebrow">EKS and Karpenter</p>
+  <h1>Weekend runbook</h1>
+  <p class="lede">Set up the cluster Friday, follow the pod and the pull request Saturday, and verify the teardown Sunday.</p>
+  <nav aria-label="Runbook sections">
+    <a href="lab-guide.html">Read the walkthrough</a><a href="#friday">Friday setup</a><a href="#saturday">Saturday exercises</a><a href="#atlantis">GitHub and Atlantis</a><a href="#sunday">Sunday cleanup</a>
+  </nav>
+</div></header>
+<main>
+<section id="friday">
+  <h2>Friday · Prepare and bootstrap</h2>
+  <h3>1. Create the repository locally</h3>
+  <p>Run these commands here, in the folder containing this guide. Examine the staged file names before the commit. Your initial commit can hold the unset AMI pin. After preflight, make a second commit with the verified starting pin before branching for the promotion.</p>
+  <pre><code>git init -b main
+git add .
+git diff --cached --name-only
+git commit -m "Add EKS Karpenter weekend lab"</code></pre>
+  <p>Create your empty GitHub repository when ready. Use the push instructions GitHub gives you. Keep <code>.lab/</code>, downloaded credentials, raw Terraform plans, and state files off GitHub. Commit the three <code>.terraform.lock.hcl</code> files.</p>
+  <h3>2. Preflight with your personal AWS profile</h3>
+  <p>Use AWS CLI v2, kubectl 1.36.x, Terraform 1.17.3, Terragrunt 1.2.4, Helm 3.19.2, Bash, Python 3, jq, and curl. The preflight checks the versions it depends on. The optional webhook exercise also uses cloudflared and OpenSSL. Private IAM mode uses GitHub CLI.</p>
+  <p>Use your personal AWS role with permissions to build the dedicated VPC, EKS, EC2, IAM, and SQS/EventBridge resources and pass the lab roles. In <code>LAB_ADMIN_ROLE_ARN</code>, enter the IAM role ARN with its path. Find the full role ARN in IAM if your CLI shows an STS session ARN.</p>
+  <pre><code>mkdir -p .lab
+cp scripts/lab.env.example .lab/config.env
+# Edit .lab/config.env before continuing.
+source .lab/config.env
+aws sso login --profile "$AWS_PROFILE"   # For an SSO profile
+scripts/preflight.sh
+cat .lab/ami-pair.json
+scripts/init-infra.sh</code></pre>
+  <p>Preflight checks account, region, public IP, existing cluster and VPC names, standard EKS support, add-on availability, instance offerings and quotas. A quota is the account limit. Check unused vCPU capacity separately if your account already runs EC2. Preflight stores the resolved add-ons and the baseline AMI release in <code>.lab/infra.tfvars.json</code>. Keep it for retries and teardown.</p>
+  <p>Use a new prefix for every concurrent lab. Choose state storage now. Local state lives in <code>.lab/state</code>. To use your existing independent S3 bucket, enter its name before preflight. The backend uses versioning and native lockfiles under <code>karpenter-lab/&lt;name&gt;/</code>. Review bucket policy and encryption permissions. The optional Atlantis IAM role assumes SSE-S3 or an equivalent bucket arrangement that grants it any required KMS access separately.</p>
+  <h3>3. Review the AWS plan and apply it explicitly</h3>
+  <pre><code>terraform -chdir=infra plan -var-file=../.lab/infra.tfvars.json -out=../.lab/infra.tfplan
+terraform -chdir=infra show ../.lab/infra.tfplan
+# Run after you decide to incur the lab charges:
+terraform -chdir=infra apply ../.lab/infra.tfplan
+scripts/cluster-env.sh
+source .lab/cluster.env
+scripts/install-karpenter.sh
+kubectl get nodes -L eks.amazonaws.com/nodegroup,karpenter.sh/nodepool</code></pre>
+  <p>Expect a VPC, subnets across two AZs, one Internet Gateway, one standard EKS cluster, one managed node, four EKS add-ons, IAM roles and entries, and an interruption queue with EventBridge rules. The plan contains neither the sample app nor Karpenter-managed EC2 workers. If your IP changes mid-lab, update only <code>admin_cidr</code> in <code>.lab/infra.tfvars.json</code> and review an infrastructure plan. Keep the private endpoint enabled for nodes.</p>
+  <h3>4. Teach Karpenter how to launch a worker</h3>
+  <p>Set <code>ami_alias</code> in <code>live/karpenter/settings.hcl</code> to the <strong>Start</strong> alias printed by preflight. Keep the managed baseline release as discovered. Only the exercise worker starts one verified release behind. Commit this starting pin before opening a PR for the newer version.</p>
+  <pre><code>git add live/karpenter/settings.hcl
+git commit -m "Pin the exercise workers to the starting AL2023 release"
+export TG_TF_PATH="$(command -v terraform)"
+(cd live/karpenter &amp;&amp; terragrunt run -- init -lockfile=readonly)
+(cd live/karpenter &amp;&amp; terragrunt run -- plan -out="$LAB_STATE_DIR/worker-start.tfplan")
+(cd live/karpenter &amp;&amp; terragrunt run -- apply "$LAB_STATE_DIR/worker-start.tfplan")
+kubectl wait --for=condition=Ready ec2nodeclass/weekend nodepool/weekend --timeout=3m
+kubectl get nodeclaims</code></pre>
+  <p>The worker plan should create only one EC2NodeClass and one NodePool. With zero exercise pods you should see zero claims. Inspect a failed wait with <code>kubectl describe ec2nodeclass weekend</code>, <code>kubectl describe nodepool weekend</code>, and <code>kubectl -n karpenter logs deploy/karpenter --tail=100</code> before moving on.</p>
+</section>
+<section id="saturday">
+  <h2>Saturday · Observe scaling and maintenance</h2>
+  <details open><summary>1. Provision the first worker</summary>
+  <p>Start with a Ready NodePool and no claims. In one terminal, source <code>.lab/cluster.env</code> and run <code>kubectl get nodeclaims -w</code>. In a second terminal install the app with the same environment.</p>
+  <pre><code>helm upgrade --install lab-app charts/lab-app -n lab-app --create-namespace
+kubectl -n lab-app get pods -w
+# Once the pod is Ready, in a separate terminal:
+kubectl -n lab-app port-forward --address 127.0.0.1 svc/lab-app 8080:80</code></pre>
+  <p>Open <a href="http://127.0.0.1:8080">http://127.0.0.1:8080</a>. Run <code>scripts/inspect.sh</code> to connect pod, node, NodeClaim and EC2 AMI. Stop the watches with Ctrl+C. Keep the app installed for the next exercise. A slow image pull or a Pending claim is visible in <code>kubectl describe pod</code> and <code>kubectl describe nodeclaim</code>.</p>
+  </details>
+  <details><summary>2. Scheduling constraints and useful failure</summary>
+  <pre><code>kubectl apply -f exercises/impossible.yaml
+kubectl -n lab-app describe pod impossible
+kubectl get nodeclaims
+kubectl -n karpenter logs deploy/karpenter --tail=40
+kubectl -n lab-app delete pod impossible
+# Fix the throwaway pod by removing its impossible instance-type selector.
+sed '/node.kubernetes.io\/instance-type:/d' exercises/impossible.yaml | kubectl apply -f -
+kubectl -n lab-app wait --for=condition=Ready pod/impossible --timeout=3m
+kubectl -n lab-app delete pod impossible</code></pre>
+  <p>Before removing the selector, expect the test pod to stay Pending without a new NodeClaim. After removing it, expect the pod to become Ready. If scheduling still fails, read the latest FailedScheduling event.</p>
+  </details>
+  <details><summary>3. Add and remove capacity</summary>
+  <pre><code>helm upgrade lab-app charts/lab-app -n lab-app --set replicas=2
+kubectl -n lab-app rollout status deploy/lab-app --timeout=8m
+scripts/inspect.sh
+helm upgrade lab-app charts/lab-app -n lab-app --set replicas=1
+kubectl get nodeclaims -w</code></pre>
+  <p>Expect two workers with two replicas, then one after scale-down and the 60-second consolidation wait. If the second worker never appears, inspect the Pending pod and pool limit. Restart the port-forward if its pod was replaced.</p>
+  </details>
+  <details><summary>4. Promote the AMI and watch a real rollout</summary>
+  <p>Before changing the pin, confirm the older ID from <code>.lab/ami-pair.json</code> appears in <code>EC2NodeClass.status.amis</code> and on the running worker.</p>
+  <pre><code>cat .lab/ami-pair.json
+kubectl get ec2nodeclass weekend -o json | jq '.status.amis'
+scripts/inspect.sh</code></pre>
+  <p>Open a PR changing <code>ami_alias</code> in <code>live/karpenter/settings.hcl</code> to the <strong>Promote</strong> alias. Optionally run the Atlantis preview below. Review the PR, then use the merged or reviewed checkout for the live plan. Start with one app replica so you can clearly see the old worker and its replacement.</p>
+  <pre><code>(cd live/karpenter &amp;&amp; terragrunt run -- plan -out="$LAB_STATE_DIR/worker-roll.tfplan")
+(cd live/karpenter &amp;&amp; terragrunt run -- apply "$LAB_STATE_DIR/worker-roll.tfplan")
+kubectl get nodeclaims -w
+# In another terminal:
+kubectl describe nodeclaim
+scripts/inspect.sh</code></pre>
+  <p>The live plan should update the EC2NodeClass in place. Watch for <code>Drifted</code>, a new EC2 instance ID with the new AMI, a Ready replacement, an app pod rescheduled, and the old instance terminated. The condition can be brief without a PDB, so also inspect controller logs. Test HTTP again after restarting port-forward if needed.</p>
+
+  <p>If preflight does not print a Promote alias, or the earlier AMI disappears, use the currently recommended verified alias and practice a configuration-only drift. Add <code>kubelet = { imageGCHighThresholdPercent = 90, imageGCLowThresholdPercent = 80 }</code> to the Terraform EC2NodeClass <code>spec</code>, then plan, apply and observe the node replacement. The AMI should stay the same. Check release notes for known regressions before using either AMI. If you roll back, restore the previously verified pin and plan another controlled replacement.</p>
+  </details>
+  <details><summary>5. Watch a PodDisruptionBudget block eviction</summary>
+  <p>Use this before the promotion in exercise 4, or rerun the exercise with another verified pin change. Set one Ready app replica and a one-replica PDB. Apply the AMI promotion and look for a Drifted NodeClaim whose replacement cannot proceed voluntarily.</p>
+  <pre><code>helm upgrade lab-app charts/lab-app -n lab-app --set replicas=1 --set pdb.enabled=true
+kubectl -n lab-app rollout status deploy/lab-app --timeout=5m
+kubectl -n lab-app get pdb
+# Now apply the EC2NodeClass change in exercise 4.
+kubectl -n karpenter logs deploy/karpenter --tail=100
+kubectl -n lab-app get pdb
+# Remove the PDB to let the pending roll finish:
+helm upgrade lab-app charts/lab-app -n lab-app --set replicas=1 --set pdb.enabled=false</code></pre>
+  <p>Confirm <code>ALLOWED DISRUPTIONS</code> is zero while the PDB is active. After removing it, verify the replacement AMI and restart the port-forward if the original pod was replaced. Expect a possible brief interruption with one app replica.</p>
+  </details>
+  <details><summary>6. Optional Spot and interruption signals</summary>
+  <p>After the On-Demand exercises, start with the app scaled to zero. In <code>live/karpenter/settings.hcl</code> set <code>capacity_types = ["spot", "on-demand"]</code>, then plan, apply and scale back to one. Check <code>kubectl get nodes -L karpenter.sh/capacity-type</code> and the controller logs. If the account has never used EC2 Spot, check for the <code>AWSServiceRoleForEC2Spot</code> service-linked role in IAM before testing Spot. The narrow two-family pool may fall back to On-Demand. If you want to practice selection with more offerings, verify two other same-size x86 general-purpose types in your two AZs before adding them. Restore the On-Demand setting afterward.</p>
+  <p>EventBridge sends relevant events to SQS. Karpenter consumes interruption notices and can start a replacement and drain the node within the notice window when capacity permits. Inspect the queue with <code>aws sqs get-queue-attributes</code> and logs. Deleting an EC2 instance manually does not generate the actual Spot warning workflow. This lab uses no fault-injection infrastructure.</p>
+  </details>
+  <p><a href="https://docs.aws.amazon.com/eks/latest/userguide/retrieve-ami-id.html">AWS SSM AMI lookup</a> · <a href="https://karpenter.sh/v1.14/tasks/managing-amis/">AMI pinning</a> · <a href="https://karpenter.sh/v1.14/concepts/disruption/">Disruption methods</a></p>
+</section>
+<section id="atlantis">
+  <h2>GitHub and Atlantis · Review a real change</h2>
+  <p>Use the public preview for the AMI PR on Saturday. To try a real IAM apply through Atlantis, follow the optional private-repository steps below.</p>
+  <details open><summary>Public repository · PR preview and local apply</summary>
+  <p>Keep the root <code>atlantis.yaml</code> pointed at <code>preview</code>. Keep raw live plans off the public PR.</p>
+  <p>Set up a short-lived, dedicated GitHub credential scoped to this repo. The Atlantis token identity needs repo metadata and contents read access and pull request and commit status write access. Create <code>.lab/github-token</code> containing the token without a newline, and generate a webhook secret. Keep both files local.</p>
+  <pre><code>umask 077
+# Paste the token at the silent prompt. It stays out of shell history.
+read -rs lab_github_token
+printf '%s' "$lab_github_token" &gt; .lab/github-token
+unset lab_github_token
+openssl rand -hex 32 | tr -d '\n' &gt; .lab/webhook-secret
+
+export ATLANTIS_GITHUB_REPO=YOUR_GITHUB_LOGIN/YOUR_REPO
+export ATLANTIS_GITHUB_USER=YOUR_TOKEN_LOGIN
+export ATLANTIS_URL=https://atlantis-weekend.example.net
+scripts/install-atlantis.sh preview
+source .lab/cluster.env
+kubectl -n atlantis port-forward --address 127.0.0.1 svc/atlantis 4141:80</code></pre>
+  <p>Leave port-forward running. Run the Cloudflare connector on this same machine. If the connector is elsewhere, its localhost cannot reach your laptop's localhost. The sample <code>helm/cloudflared.example.yaml</code> maps the exact path for a locally managed lab tunnel. Copy it to <code>.lab/cloudflared.yaml</code>, fill in your tunnel and hostname, then validate and run it. If using your own dashboard-managed tunnel, select the same hostname and path, and the same local origin. Keep the catch-all returning 404.</p>
+  <pre><code>cloudflared tunnel --config .lab/cloudflared.yaml ingress validate
+cloudflared tunnel --config .lab/cloudflared.yaml ingress rule "$ATLANTIS_URL/events"
+cloudflared tunnel --config .lab/cloudflared.yaml run</code></pre>
+  <p>At Cloudflare, restrict the hostname to <code>POST /events</code> from the current <code>hooks</code> CIDRs in GitHub's <code>GET https://api.github.com/meta</code>. For example, block when the host matches and the method, path, or GitHub source list fails. Populate a Cloudflare IP list if your plan supports it, or paste the CIDRs inline. Refresh it if GitHub changes the published ranges. A browser login prompt prevents GitHub from delivering the webhook. Use HTTPS and the webhook secret to authenticate payloads.</p>
+  <p>In GitHub repository settings, add a webhook to your temporary HTTPS URL plus <code>/events</code>, choose JSON, paste the matching secret, and leave TLS verification enabled. Include pull requests, issue comments, pull request reviews, and pushes. Verify the latest delivery and check the Atlantis logs if needed. From your browser, the public hostname should deny the Atlantis dashboard. The dashboard remains at <code>http://127.0.0.1:4141</code> during the forward.</p>
+  <p>Open the worker AMI PR or an IAM example PR that sets <code>enabled = true</code> in <code>live/iam-example/settings.hcl</code>. Comment <code>atlantis plan -p preview</code>. Review the posted AMI or IAM inputs. Apply the worker change from the live unit as shown above. To apply the IAM example from your trusted local checkout, use:</p>
+  <pre><code>(cd live/iam-example &amp;&amp; terragrunt run -- init -lockfile=readonly)
+(cd live/iam-example &amp;&amp; terragrunt run -- plan -out="$LAB_STATE_DIR/iam-example.tfplan")
+(cd live/iam-example &amp;&amp; terragrunt run -- apply "$LAB_STATE_DIR/iam-example.tfplan")
+(cd live/iam-example &amp;&amp; terragrunt run -- output -raw policy_arn)</code></pre>
+  <p>Check that the comment shows the proposed AMI or IAM inputs. Use your own branches and stop the route after the exercise.</p>
+  </details>
+  <details><summary>Optional private repository · Atlantis applies to AWS</summary>
+  <ol>
+    <li>Use a private repository or make your own lab repo private. Restrict it to people you trust to run Terraform code. Use a new repo-scoped GitHub credential and webhook secret if moving repositories.</li>
+    <li>Choose your existing versioned same-region S3 bucket before bootstrap. Set <code>LAB_ENABLE_ATLANTIS_IAM=true</code> before preflight. If the cluster already uses that bucket, set <code>enable_atlantis_iam</code> to <code>true</code> in the frozen <code>.lab/infra.tfvars.json</code>, review a fresh infra plan and apply it. Refresh outputs with <code>scripts/cluster-env.sh</code>. If you originally used local state, use the public-preview/local-apply route for this weekend or consciously migrate all relevant state before enabling live mode.</li>
+    <li>In the private repo, use <code>helm/atlantis-private-projects.yaml</code> as the root <code>atlantis.yaml</code> on the base branch. Set the GitHub environment variables for that repo. With <code>gh</code> authenticated, run <code>scripts/install-atlantis.sh live-iam</code>. The script checks repo visibility, uses the dedicated <code>atlantis-live-iam</code> service account, and points it at the same IAM state key used by the local client. Reconnect the webhook and forward.</li>
+    <li>Make a PR enabling the example policy. Comment <code>atlantis plan -p iam-example</code>. Confirm the plan creates the one named policy at the expected account and prefix. Update your branch if Atlantis reports it has diverged. Comment <code>atlantis apply -p iam-example</code> when the PR is mergeable and you are ready, then merge after success. GitHub merge alone is not the apply trigger.</li>
+    <li>Verify in IAM or with <code>aws iam get-policy --policy-arn &lt;ARN_FROM_THE_PLAN&gt;</code>. Try a second PR with <code>include_instance_status = true</code> to see a policy document update. Remove it by returning <code>enabled = false</code> in another planned and applied PR, or destroy the IAM project locally using the same state key.</li>
+  </ol>
+  <p>Real apply requires the runner's permissions. This Atlantis role has policy and policy-version access for one ARN, plus one state object and its lock. It cannot attach that policy, change another role, use the infrastructure state, or patch the cluster. More AWS resources would need their own Terragrunt units, an explicit Atlantis project, scoped state access, and separately reviewed AWS permissions. Keep one writer per unit while an Atlantis plan is outstanding. If the pod restarts, submit a new plan before apply.</p>
+  </details>
+  <p><a href="https://www.runatlantis.io/docs/custom-workflows">Atlantis Terragrunt workflows</a> · <a href="https://www.runatlantis.io/docs/security">Atlantis security</a> · <a href="https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks">GitHub webhook delivery</a> · <a href="https://developers.cloudflare.com/tunnel/features/locally-managed-tunnels/configuration-file/">Cloudflare ingress rules</a></p>
+</section>
+<section id="sunday">
+  <h2>Sunday · Diagnose, dismantle, verify</h2>
+  <details open><summary>What to inspect when something stalls</summary>
+  <dl>
+    <dt>API timed out</dt><dd>Compare your public IPv4 with <code>admin_cidr</code>. Confirm kubeconfig context and AWS profile. An <code>Unauthorized</code> error instead points to credentials, access entry, or RBAC. Renew SSO and run <code>scripts/cluster-env.sh</code> again.</dd>
+    <dt>NodeClass unready</dt><dd>Describe the class and check <code>status.amis</code>, subnet selections, security groups and instance profile. Check the controller logs for AWS permission errors. A bad AMI alias or mismatched discovery tag can prevent any launch.</dd>
+    <dt>Pod Pending</dt><dd>Read its FailedScheduling event and the pool requirements. Check pool CPU headroom, selectors and tolerations. Check EC2 instance type offerings and actual quota usage. AWS capacity errors differ from impossible pod constraints.</dd>
+    <dt>Launched, no Node</dt><dd>Check EC2 status checks and the node's console output in AWS, the worker role's <code>EC2_LINUX</code> access entry, AL2023 bootstrap, private endpoint reachability and security group rules. The controller's role launches instances. The worker's role lets them join EKS.</dd>
+    <dt>Registered, still initializing</dt><dd>Inspect the Node's taints and conditions, CNI and kube-proxy pods and expected allocatable resources. A running EC2 instance or a registered Node alone does not prove the worker is serving.</dd>
+    <dt>Drifted, no roll</dt><dd>Inspect NodeClaim conditions, the app's <code>kubectl get pdb</code> output, pool limits and the controller logs. Check available instance quota for a replacement to start. Voluntary disruption also respects the one-node pool budget.</dd>
+    <dt>Atlantis stalls</dt><dd>Inspect GitHub recent webhook deliveries, <code>kubectl -n atlantis logs statefulset/atlantis</code> and <code>kubectl -n atlantis describe pod atlantis-0</code>. A 404 usually points to the path or hostname, 502 to the forward or origin, and a rejected signature to the secret. Check the init container if the pod never starts.</dd>
+  </dl>
+  </details>
+  <h3>Remove in dependency order</h3>
+  <ol>
+    <li>Disable or delete the GitHub webhook and remove the temporary Cloudflare route, DNS record, WAF rule and any dedicated tunnel you created. Stop both port-forwards. Revoke the dedicated GitHub credential when finished.</li>
+    <li>Run the cluster-side cleanup while Karpenter, its role and the Kubernetes API still work. It removes the app and PDBs, destroys the state-managed worker configuration, and waits for worker instances before taking out the controller.</li>
+  </ol>
+  <pre><code>source .lab/config.env
+source .lab/cluster.env
+export TG_TF_PATH="$(command -v terraform)"
+scripts/cleanup-cluster.sh "$LAB_NAME"
+# Run only if the real IAM project was initialized/applied.
+(cd live/iam-example &amp;&amp; terragrunt run -- destroy -lock-timeout=30s)
+terraform -chdir=infra plan -destroy -var-file=../.lab/infra.tfvars.json -out=../.lab/infra-destroy.tfplan
+terraform -chdir=infra show ../.lab/infra-destroy.tfplan
+terraform -chdir=infra apply ../.lab/infra-destroy.tfplan
+scripts/verify-cleanup.sh</code></pre>
+  <p>The final inventory checks EKS, VPC and network associations, EC2, EBS, load balancers, launch templates, event rules, the queue and IAM. If the lab never reached <code>cluster-env.sh</code>, save <code>terraform -chdir=infra output -json lab</code> when available. If the apply stopped before outputs were written, record the VPC ID from <code>terraform -chdir=infra state show aws_vpc.lab</code> and inventory by the <code>Lab</code> tag and actual AWS associations before and after destroy.</p>
+  <p>For an expired credential, renew it and rerun the current phase with the same inputs and backend. If Karpenter was removed too early, reinstall matching charts, restore the same controller identity and let it finish finalizers on the remaining objects. If the API is gone, list EC2 by the recorded VPC ID and the Karpenter tags, confirm every instance and dependent volume belongs to the lab, and remove those specific resources manually. Then review security groups, launch templates and profiles before resuming Terraform destroy. Keep finalizers intact while the controller can reconcile them.</p>
+  <p>Retain the independent state bucket and protected local records. State objects and older S3 versions may remain intentionally. NAT, load balancers, snapshots, paid EKS control-plane log exports, and separate UI hosts are absent from the default design. Route-table associations, the default EKS security group, some EKS-owned compute/network artifacts, IAM attachments and EventBridge targets either inherit context or lack independent tag support. Inspect their parent VPC, cluster or IAM role.</p>
+</section>
+</main>
+</body>
+</html>

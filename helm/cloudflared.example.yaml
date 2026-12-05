@@ -1,0 +1,9 @@
+# Copy to .lab/ and fill in the credentials path and hostname for a
+# locally-managed lab tunnel. Scope the route to this temporary hostname.
+tunnel: YOUR_TUNNEL_UUID
+credentials-file: /absolute/path/to/YOUR_TUNNEL_UUID.json
+ingress:
+  - hostname: atlantis-weekend.example.net
+    path: ^/events$
+    service: http://127.0.0.1:4141
+  - service: http_status:404

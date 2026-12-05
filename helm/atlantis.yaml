@@ -1,0 +1,59 @@
+fullnameOverride: atlantis
+replicaCount: 1
+vcsSecretName: atlantis-github
+allowForkPRs: false
+disableApply: true
+defaultTFVersion: "1.17.3"
+extraArgs:
+  - --disable-autoplan
+ingress:
+  enabled: false
+service:
+  type: ClusterIP
+serviceAccount:
+  create: true
+  name: atlantis-preview
+  mount: false
+volumeClaim:
+  enabled: false
+test:
+  enabled: false
+extraVolumes:
+  - name: ephemeral-data
+    emptyDir:
+      sizeLimit: 3Gi
+extraVolumeMounts:
+  - name: ephemeral-data
+    mountPath: /atlantis-data
+nodeSelector:
+  kubernetes.io/arch: amd64
+  lab.aws-kubernetes/role: baseline
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    memory: 2Gi
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: [ALL]
+environment:
+  AWS_EC2_METADATA_DISABLED: "true"
+  PATH: /plugins:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+  TG_TF_PATH: /plugins/terraform
+  TF_IN_AUTOMATION: "true"
+initConfig:
+  enabled: true
+  image: alpine:3.23.2
+  script: |
+    #!/bin/sh
+    set -eu
+    wget -T 35 -O terragrunt https://github.com/gruntwork-io/terragrunt/releases/download/v1.2.4/terragrunt_linux_amd64
+    echo '333353b0cf5de257062f8794028f6dafe3c321782776b3ae8462954afa740bf7  terragrunt' | sha256sum -c
+    wget -T 35 -O terraform.zip https://releases.hashicorp.com/terraform/1.17.3/terraform_1.17.3_linux_amd64.zip
+    echo 'c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510  terraform.zip' | sha256sum -c
+    unzip terraform.zip terraform
+    cp terragrunt "${INIT_SHARED_DIR}/terragrunt"
+    cp terraform "${INIT_SHARED_DIR}/terraform"
+    chmod 755 "${INIT_SHARED_DIR}/terragrunt" "${INIT_SHARED_DIR}/terraform"

@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: impossible
+  namespace: lab-app
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  nodeSelector:
+    karpenter.sh/nodepool: weekend
+    node.kubernetes.io/instance-type: c7g.16xlarge
+  tolerations:
+    - key: lab.aws-kubernetes/role
+      operator: Equal
+      value: exercise
+      effect: NoSchedule
+  containers:
+    - name: app
+      image: public.ecr.aws/docker/library/nginx:1.28.0-alpine
+      resources:
+        requests:
+          cpu: 100m
+          memory: 64Mi

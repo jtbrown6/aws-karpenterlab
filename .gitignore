@@ -1,0 +1,16 @@
+.terraform/
+.terragrunt-cache/
+.lab/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.auto.tfvars
+*.auto.tfvars.json
+*.tfvars
+!*.tfvars.example
+.env
+.env.*
+.DS_Store
+infra/backend.generated.tf.json
+# Terragrunt copies the authoritative locks from the Terraform module sources.
+live/*/.terraform.lock.hcl

@@ -1,0 +1,11 @@
+version: 3
+projects:
+  - name: preview
+    dir: preview
+    terraform_version: v1.17.3
+    autoplan:
+      enabled: false
+      when_modified:
+        - "*.hcl"
+        - "../live/*/settings.hcl"
+        - "../modules/preview/*.tf"
