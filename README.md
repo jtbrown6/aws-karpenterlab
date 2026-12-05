@@ -1,13 +1,14 @@
 # EKS Karpenter weekend lab
 
 Start with the [lab walkthrough](lab-guide.html). It follows an unschedulable pod
-to an EC2 worker, then traces an AMI pull request through this repo. The
-[infographic](images/karpenter-weekend-infographic.png) shows both paths.
+to an EC2 worker, then traces an AMI pull request through this repo.
 
 Use the [Friday–Sunday runbook](weekend-runbook.html) for setup, commands,
 verification, troubleshooting, and cleanup. Both HTML files open directly in
 your browser. AWS, Kubernetes, DNS, and GitHub changes occur when you run the
 relevant steps.
+
+![EKS and Karpenter infographic showing pod scheduling, the GitHub PR preview, and the local AMI rollout](images/karpenter-weekend-infographic.png)
 
 - `infra/` builds and tracks AWS infrastructure and EKS add-ons.
 - `live/karpenter/` tracks the desired state of the two Kubernetes resources that
